@@ -216,8 +216,19 @@ pub fn enumerate_monitors(previous_software: &HashMap<String, u32>) -> Vec<Monit
         }
     }
 
-    ctx.monitors.sort_by_key(|m| (!m.is_primary, m.rect.left));
+    sort_monitors_primary_first(&mut ctx.monitors);
     ctx.monitors
+}
+
+/// Sắp xếp danh sách màn hình sao cho màn hình chính luôn đứng đầu tiên (vị trí số 1).
+pub fn sort_monitors_primary_first(monitors: &mut [MonitorInfo]) {
+    monitors.sort_by(|a, b| {
+        (!a.is_primary)
+            .cmp(&(!b.is_primary))
+            .then_with(|| a.rect.left.cmp(&b.rect.left))
+            .then_with(|| a.rect.top.cmp(&b.rect.top))
+            .then_with(|| a.id.cmp(&b.id))
+    });
 }
 
 #[derive(Clone, Copy)]
@@ -330,7 +341,8 @@ fn apply_ddc_brightness(hmonitor: HMONITOR, raw_value: u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{percent_to_raw, raw_to_percent};
+    use super::{percent_to_raw, raw_to_percent, sort_monitors_primary_first, MonitorInfo};
+    use windows_sys::Win32::Foundation::RECT;
 
     #[test]
     fn percent_conversion_standard_range() {
@@ -352,5 +364,37 @@ mod tests {
     fn handles_invalid_range_safely() {
         assert_eq!(raw_to_percent(150, 50, 50), 100);
         assert_eq!(percent_to_raw(120, 50, 50), 100);
+    }
+
+    #[test]
+    fn primary_monitor_always_sorts_first() {
+        let mut list = vec![
+            MonitorInfo {
+                id: "\\\\.\\DISPLAY2".to_string(),
+                name: "Secondary Left".to_string(),
+                hmonitor: 2,
+                rect: RECT { left: -1920, top: 0, right: 0, bottom: 1080 },
+                is_hardware: false,
+                is_primary: false,
+                min_raw: 0,
+                max_raw: 100,
+                brightness: 50,
+            },
+            MonitorInfo {
+                id: "\\\\.\\DISPLAY1".to_string(),
+                name: "Primary".to_string(),
+                hmonitor: 1,
+                rect: RECT { left: 0, top: 0, right: 2560, bottom: 1440 },
+                is_hardware: true,
+                is_primary: true,
+                min_raw: 0,
+                max_raw: 100,
+                brightness: 80,
+            },
+        ];
+        sort_monitors_primary_first(&mut list);
+        assert!(list[0].is_primary);
+        assert_eq!(list[0].id, "\\\\.\\DISPLAY1");
+        assert_eq!(list[1].id, "\\\\.\\DISPLAY2");
     }
 }

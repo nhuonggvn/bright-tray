@@ -2,11 +2,18 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Language {
+    Vi,
+    En,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppConfig {
     pub sync_enabled: bool,
     pub filter_enabled: bool,
     pub restore_on_startup: bool,
+    pub language: Language,
     pub saved_levels: HashMap<String, u32>,
     pub monitor_filters: HashMap<String, bool>,
     pub filter_levels: HashMap<String, u32>,
@@ -19,6 +26,7 @@ impl Default for AppConfig {
             sync_enabled: false,
             filter_enabled: true,
             restore_on_startup: true,
+            language: Language::Vi,
             saved_levels: HashMap::new(),
             monitor_filters: HashMap::new(),
             filter_levels: HashMap::new(),
@@ -53,6 +61,12 @@ pub fn parse_config(content: &str) -> AppConfig {
             cfg.filter_enabled = val == "1" || val.eq_ignore_ascii_case("true");
         } else if key == "restore_on_startup" {
             cfg.restore_on_startup = val == "1" || val.eq_ignore_ascii_case("true");
+        } else if key == "lang" {
+            cfg.language = if val.eq_ignore_ascii_case("en") {
+                Language::En
+            } else {
+                Language::Vi
+            };
         } else if let Some(mon_id) = key.strip_prefix("exp:") {
             let expanded = val == "1" || val.eq_ignore_ascii_case("true");
             cfg.expanded_rows.insert(mon_id.to_string(), expanded);
@@ -86,6 +100,13 @@ pub fn serialize_config(cfg: &AppConfig) -> String {
     lines.push(format!(
         "restore_on_startup={}",
         if cfg.restore_on_startup { 1 } else { 0 }
+    ));
+    lines.push(format!(
+        "lang={}",
+        match cfg.language {
+            Language::En => "en",
+            Language::Vi => "vi",
+        }
     ));
     let mut entries: Vec<(&String, &u32)> = cfg.saved_levels.iter().collect();
     entries.sort_by(|a, b| a.0.cmp(b.0));
@@ -135,7 +156,7 @@ pub fn save(cfg: &AppConfig) {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_config, serialize_config, AppConfig};
+    use super::{parse_config, serialize_config, AppConfig, Language};
 
     #[test]
     fn round_trip_config_serialization() {
@@ -143,6 +164,7 @@ mod tests {
         cfg.sync_enabled = true;
         cfg.filter_enabled = false;
         cfg.restore_on_startup = true;
+        cfg.language = Language::En;
         cfg.saved_levels.insert("\\\\.\\DISPLAY1".to_string(), 15);
         cfg.saved_levels.insert("\\\\.\\DISPLAY2".to_string(), 35);
         cfg.monitor_filters.insert("\\\\.\\DISPLAY1".to_string(), false);

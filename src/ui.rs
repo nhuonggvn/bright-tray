@@ -1,6 +1,6 @@
 use crate::autostart;
 use crate::canvas::{theme, Canvas};
-use crate::config::{self, AppConfig};
+use crate::config::{self, AppConfig, Language};
 use crate::monitor::{enumerate_monitors, percent_to_raw, DdcWorker, MonitorInfo};
 use crate::overlay::OverlayManager;
 use std::collections::HashMap;
@@ -16,8 +16,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, CreateFontW,
     DeleteDC, DeleteObject, DrawTextW, EndPaint, GetDC, InvalidateRect, ReleaseDC, SelectObject,
     SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CENTER, DT_LEFT, DT_RIGHT,
-    DT_SINGLELINE, DT_VCENTER, FW_BOLD, FW_SEMIBOLD, HBITMAP, HDC, HFONT, HGDIOBJ,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+    DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FW_BOLD, FW_SEMIBOLD, HBITMAP, HDC, HFONT, HGDIOBJ,
     OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -29,7 +29,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TRACKMOUSEEVENT, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
 };
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, BringWindowToTop, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
@@ -38,7 +39,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, IsWindow, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW,
     SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     SystemParametersInfoW, TrackPopupMenu, TranslateMessage, GWLP_USERDATA, HICON, HWND_TOPMOST,
-    ICONINFO, IDC_ARROW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SPI_GETWORKAREA,
+    ICONINFO, IDC_ARROW, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
+    SPI_GETWORKAREA,
     SWP_SHOWWINDOW, SW_HIDE, TPM_BOTTOMALIGN, TPM_RIGHTALIGN, WA_INACTIVE, WM_ACTIVATE, WM_APP,
     WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
@@ -60,6 +62,8 @@ const IDM_OPEN: usize = 2001;
 const IDM_REFRESH: usize = 2002;
 const IDM_RESTORE_ON_STARTUP: usize = 2005;
 const IDM_AUTOSTART: usize = 2003;
+const IDM_LANG_VI: usize = 2006;
+const IDM_LANG_EN: usize = 2007;
 const IDM_EXIT: usize = 2004;
 
 // Thông số kích thước cơ sở (ở 96 DPI - tự động scale theo DPI màn hình)
@@ -233,6 +237,7 @@ struct AppState {
     sync_enabled: bool,
     filter_enabled: bool,
     restore_on_startup: bool,
+    language: Language,
     config_dirty: bool,
     ddc_worker: DdcWorker,
     overlay: OverlayManager,
@@ -253,6 +258,7 @@ impl AppState {
             sync_enabled: self.sync_enabled,
             filter_enabled: self.filter_enabled,
             restore_on_startup: self.restore_on_startup,
+            language: self.language,
             saved_levels: self.saved_levels.clone(),
             monitor_filters: self.monitor_filters.clone(),
             filter_levels: self.filter_levels.clone(),
@@ -845,11 +851,15 @@ impl AppState {
             if menu.is_null() {
                 return;
             }
-            let open_txt = to_wide("Mở bảng điều chỉnh");
-            let refresh_txt = to_wide("Áp dụng lại độ sáng đã lưu");
-            let restore_txt = to_wide("Khôi phục độ sáng khi mở máy");
-            let auto_txt = to_wide("Khởi động cùng Windows");
-            let exit_txt = to_wide("Thoát");
+            let is_en = self.language == Language::En;
+            let open_txt = to_wide(if is_en { "Open Brightness Panel" } else { "Mở bảng điều chỉnh" });
+            let refresh_txt = to_wide(if is_en { "Re-apply Saved Brightness" } else { "Áp dụng lại độ sáng đã lưu" });
+            let restore_txt = to_wide(if is_en { "Restore Brightness on Startup" } else { "Khôi phục độ sáng khi mở máy" });
+            let auto_txt = to_wide(if is_en { "Run at Windows Startup" } else { "Khởi động cùng Windows" });
+            let lang_txt = to_wide(if is_en { "Language" } else { "Ngôn ngữ" });
+            let vi_txt = to_wide("Tiếng Việt");
+            let en_txt = to_wide("English");
+            let exit_txt = to_wide(if is_en { "Exit" } else { "Thoát" });
 
             AppendMenuW(menu, MF_STRING, IDM_OPEN, open_txt.as_ptr());
             AppendMenuW(menu, MF_STRING, IDM_REFRESH, refresh_txt.as_ptr());
@@ -867,6 +877,16 @@ impl AppState {
                     MF_UNCHECKED
                 };
             AppendMenuW(menu, auto_flag, IDM_AUTOSTART, auto_txt.as_ptr());
+
+            let lang_menu = CreatePopupMenu();
+            if !lang_menu.is_null() {
+                let vi_flag = MF_STRING | if !is_en { MF_CHECKED } else { MF_UNCHECKED };
+                let en_flag = MF_STRING | if is_en { MF_CHECKED } else { MF_UNCHECKED };
+                AppendMenuW(lang_menu, vi_flag, IDM_LANG_VI, vi_txt.as_ptr());
+                AppendMenuW(lang_menu, en_flag, IDM_LANG_EN, en_txt.as_ptr());
+                AppendMenuW(menu, MF_POPUP, lang_menu as usize, lang_txt.as_ptr());
+            }
+
             AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             AppendMenuW(menu, MF_STRING, IDM_EXIT, exit_txt.as_ptr());
 
@@ -1196,7 +1216,8 @@ impl AppState {
             right: (fbtn.left - scale(8, self.dpi)).max(pad + scale(80, self.dpi)),
             bottom: scale(BASE_HEADER_H - 8, self.dpi),
         };
-        let title = to_wide("Độ sáng");
+        let is_en = self.language == Language::En;
+        let title = to_wide(if is_en { "Brightness" } else { "Độ sáng" });
         DrawTextW(dc, title.as_ptr(), -1, &mut t_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
         // Chữ nút Filter
@@ -1219,11 +1240,11 @@ impl AppState {
                 if self.sync_enabled { theme::TEXT_ACCENT } else { theme::TEXT_SECONDARY },
             );
             let mut btn = self.sync_button_rect();
-            let sync_w = to_wide("Đồng bộ");
+            let sync_w = to_wide(if is_en { "Sync" } else { "Đồng bộ" });
             DrawTextW(dc, sync_w.as_ptr(), -1, &mut btn, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
 
-        // Chữ từng thẻ màn hình
+        // Chữ từng thẻ màn hình (kèm số thứ tự (1), (2)... với (1) luôn là màn hình chính)
         for (idx, mon) in self.monitors.iter().enumerate() {
             let card = self.row_rect(idx);
             let (_, s_right, s_y) = self.slider_bounds(idx);
@@ -1237,8 +1258,15 @@ impl AppState {
                 right: (rf.left - scale(8, self.dpi)).max(card.left + scale(80, self.dpi)),
                 bottom: card.top + scale(31, self.dpi),
             };
-            let name_w = to_wide(&mon.name);
-            DrawTextW(dc, name_w.as_ptr(), -1, &mut name_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            let display_name = format_monitor_label(&mon.name, idx);
+            let name_w = to_wide(&display_name);
+            DrawTextW(
+                dc,
+                name_w.as_ptr(),
+                -1,
+                &mut name_r,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
 
             // Chữ nút Filter riêng của từng màn hình
             SelectObject(dc, badge_font as HGDIOBJ);
@@ -1447,7 +1475,18 @@ fn draw_sun_pixels(pixels: &mut [u32], size: i32) {
     }
 }
 
-fn add_tray_icon(hwnd: HWND, icon: HICON) {
+fn tray_tooltip_text(lang: Language) -> &'static str {
+    match lang {
+        Language::En => "BrightTray - Monitor Brightness Control",
+        Language::Vi => "BrightTray - Chỉnh độ sáng màn hình",
+    }
+}
+
+pub fn format_monitor_label(name: &str, idx: usize) -> String {
+    format!("{} ({})", name.trim(), idx + 1)
+}
+
+fn add_tray_icon(hwnd: HWND, icon: HICON, lang: Language) {
     let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
     nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
     nid.hWnd = hwnd;
@@ -1456,10 +1495,23 @@ fn add_tray_icon(hwnd: HWND, icon: HICON) {
     nid.uCallbackMessage = WM_TRAY_ICON;
     nid.hIcon = icon;
 
-    let tip = to_wide("BrightTray - Chỉnh độ sáng màn hình");
+    let tip = to_wide(tray_tooltip_text(lang));
     let copy_len = tip.len().min(nid.szTip.len());
     nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
     unsafe { Shell_NotifyIconW(NIM_ADD, &nid) };
+}
+
+fn update_tray_tooltip(hwnd: HWND, lang: Language) {
+    let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+    nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    nid.hWnd = hwnd;
+    nid.uID = TRAY_ICON_ID;
+    nid.uFlags = NIF_TIP;
+
+    let tip = to_wide(tray_tooltip_text(lang));
+    let copy_len = tip.len().min(nid.szTip.len());
+    nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
 }
 
 fn remove_tray_icon(hwnd: HWND) {
@@ -1530,6 +1582,18 @@ unsafe extern "system" fn popup_wnd_proc(
                     IDM_AUTOSTART => {
                         let currently = autostart::is_enabled();
                         autostart::set_enabled(!currently);
+                    }
+                    IDM_LANG_VI => {
+                        state.language = Language::Vi;
+                        state.persist_config();
+                        update_tray_tooltip(hwnd, state.language);
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                    }
+                    IDM_LANG_EN => {
+                        state.language = Language::En;
+                        state.persist_config();
+                        update_tray_tooltip(hwnd, state.language);
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
                     }
                     IDM_EXIT => {
                         state.overlay.destroy_all();
@@ -1782,6 +1846,7 @@ pub fn run_app() {
         sync_enabled: saved_cfg.sync_enabled,
         filter_enabled: saved_cfg.filter_enabled,
         restore_on_startup: saved_cfg.restore_on_startup,
+        language: saved_cfg.language,
         config_dirty: false,
         ddc_worker: DdcWorker::start(),
         overlay: OverlayManager::new(),
@@ -1800,7 +1865,7 @@ pub fn run_app() {
     state.refresh_monitors(true);
     let state_ptr = Box::into_raw(state);
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize) };
-    add_tray_icon(hwnd, unsafe { (*state_ptr).tray_icon });
+    add_tray_icon(hwnd, unsafe { (*state_ptr).tray_icon }, unsafe { (*state_ptr).language });
     unsafe {
         SetTimer(hwnd, STARTUP_SYNC_TIMER_ID, STARTUP_SYNC_DELAY_MS, None);
         SetTimer(hwnd, STARTUP_RETRY_TIMER_ID, STARTUP_RETRY_DELAY_MS, None);
@@ -1823,8 +1888,8 @@ pub fn run_app() {
 #[cfg(test)]
 mod tests {
     use super::{
-        hit, resolve_monitor_filter, resolve_restore_target, resolve_software_target,
-        should_ignore_tray_reopen, slider_x_to_brightness,
+        format_monitor_label, hit, resolve_monitor_filter, resolve_restore_target,
+        resolve_software_target, should_ignore_tray_reopen, slider_x_to_brightness,
     };
     use windows_sys::Win32::Foundation::RECT;
 
@@ -1886,5 +1951,11 @@ mod tests {
         };
         assert!(hit(&r, 200, 300));
         assert!(!hit(&r, 50, 300));
+    }
+
+    #[test]
+    fn monitor_label_appends_one_based_index() {
+        assert_eq!(format_monitor_label("VX2758-2K-PRO", 0), "VX2758-2K-PRO (1)");
+        assert_eq!(format_monitor_label("VGA Monitor", 1), "VGA Monitor (2)");
     }
 }
